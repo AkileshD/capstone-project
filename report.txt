@@ -1,0 +1,376 @@
+Alzheimer's Disease Clinical Screening Prototype - Full Project Report
+=====================================================================
+
+1) Project Overview
+-------------------
+This project is a Streamlit-based machine learning prototype for Alzheimer's Disease clinical screening. The design goal is not generic accuracy optimization; instead, it prioritizes clinical safety by aggressively reducing false negatives (missed positive dementia cases) while maintaining interpretable model behavior.
+
+Core idea:
+- Integrate OASIS longitudinal (multi-visit) and cross-sectional data.
+- Engineer progression-aware longitudinal delta features.
+- Select all-relevant biomarkers using Boruta.
+- Train cost-sensitive gradient boosting models.
+- Choose a prediction threshold using Precision-Recall (PR) analysis and F2 maximization.
+- Provide both global and patient-level SHAP explanations.
+
+
+2) Repository and File Structure
+--------------------------------
+Current project structure:
+
+- README.md
+- report.txt
+- src/app.py
+- src/main.py
+- data/oasis_longitudinal.csv
+- data/oasis_cross-sectional.csv
+- .gitignore
+- venv/ (local Python environment folder)
+
+Purpose of major files:
+
+- src/app.py
+	Streamlit clinical audit application. Contains data loading, feature engineering, model training/evaluation, UI rendering, and SHAP visual analytics.
+
+- src/main.py
+	Standalone, importable pipeline module with reusable training/evaluation functions and data classes for configuration.
+
+- data/oasis_longitudinal.csv
+	OASIS-2 style multi-visit clinical records used for progression-based feature engineering.
+
+- data/oasis_cross-sectional.csv
+	OASIS-1 style single-visit clinical records used to increase population coverage.
+
+
+3) Datasets Used
+----------------
+3.1 Longitudinal dataset (oasis_longitudinal.csv)
+- Rows: 373
+- Key columns observed:
+	Age, ASF, CDR, EDUC, eTIV, Group, Hand, M/F, MMSE, MR Delay, MRI ID, nWBV, SES, Subject ID, Visit
+
+3.2 Cross-sectional dataset (oasis_cross-sectional.csv)
+- Rows: 436
+- Key columns observed:
+	Age, ASF, CDR, Delay, Educ, eTIV, Hand, ID, M/F, MMSE, nWBV, SES
+
+3.3 Data harmonization logic
+- EDUC in longitudinal data is renamed to Educ.
+- New engineered delta columns are generated from longitudinal records.
+- Cross-sectional data does not have these delta features, so they are filled with 0.0.
+- Both datasets are aligned to one common feature schema and concatenated.
+
+
+4) Feature Space and Clinical Targets
+-------------------------------------
+4.1 Unified input feature list (before dropping CDR for target creation)
+- M/F
+- Age
+- Educ
+- SES
+- MMSE
+- eTIV
+- nWBV
+- ASF
+- CDR
+- CDR_slope
+- MMSE_slope
+- nWBV_slope
+- visit_count
+
+4.2 Engineered longitudinal progression features
+- CDR_slope
+- MMSE_slope
+- nWBV_slope
+- visit_count
+
+4.3 Engineered target label
+- Diagnosis = 1 if CDR > 0, else 0
+
+4.4 Data preprocessing
+- Drop rows with missing CDR.
+- Encode M/F with mapping M->1, F->0 (case-insensitive).
+- Convert all feature columns to numeric.
+- Median imputation for missing feature values.
+
+
+5) Longitudinal Delta Engineering Technique
+-------------------------------------------
+Implemented in src/app.py via _engineer_longitudinal_deltas(df_long).
+
+Steps per subject:
+- Sort records by Subject ID and Visit.
+- Compute first and last records per subject.
+- Compute time_span_days = max(last MR Delay - first MR Delay, 1).
+- For multi-visit subjects, annualized slopes are:
+	CDR_slope  = (last CDR  - first CDR)  / time_span_days * 365
+	MMSE_slope = (last MMSE - first MMSE) / time_span_days * 365
+	nWBV_slope = (last nWBV - first nWBV) / time_span_days * 365
+- For single-visit subjects:
+	CDR_slope = 0.0
+	MMSE_slope = 0.0
+	nWBV_slope = 0.0
+	visit_count = 1
+- Keep only the last visit row per subject and attach engineered values.
+
+Clinical motivation:
+- Raw static biomarker values may miss progression trends.
+- Delta features encode change velocity, enabling detection of deterioration patterns.
+
+
+6) Learning Paradigm and ML Techniques
+--------------------------------------
+This project combines multiple learning techniques:
+
+6.1 Supervised binary classification
+- Predicts dementia risk class (Diagnosis: 0/1).
+
+6.2 Cost-sensitive learning
+- Uses class weighting (scale_pos_weight or class_weight) to penalize false negatives more strongly than false positives.
+
+6.3 All-relevant feature selection
+- Boruta with RandomForest identifies statistically relevant features, not just a minimal predictive subset.
+
+6.4 Threshold optimization on PR curve
+- Instead of fixed threshold 0.5 or hard-coded thresholds, threshold is selected by maximizing F2 over PR operating points.
+
+6.5 Explainable AI (XAI)
+- SHAP summary plot for global feature influence.
+- SHAP waterfall for patient-level decision decomposition.
+
+
+7) Algorithms and Models
+------------------------
+7.1 Boruta feature selection
+- Library: BorutaPy
+- Estimator: RandomForestClassifier
+- Typical settings in app pipeline:
+	n_estimators=1000, max_depth=5, class_weight=balanced, perc=100, alpha=0.05, max_iter=100
+
+7.2 Baseline XGBoost
+- Library: xgboost.XGBClassifier
+- Purpose: reference model without extra clinical cost emphasis.
+
+7.3 Cost-aware XGBoost
+- Same boosting family, but positive-class penalty is increased.
+- scale_pos_weight computed dynamically from class ratio and multiplied by factor 2.0 in app pipeline.
+
+7.4 Cost-aware LightGBM (comparison model)
+- Library: lightgbm.LGBMClassifier (optional, gracefully handled if unavailable)
+- Uses class_weight={0:1, 1:int(scale_pos_weight)}
+- Evaluated at same optimal threshold as cost-aware XGBoost for fair comparison.
+
+
+8) Model Evaluation Strategy
+----------------------------
+Key evaluation metrics:
+- False Negatives (clinical safety critical)
+- F2 score (recall-focused, beta=2)
+- AUPRC (useful under class imbalance)
+- Confusion matrix
+
+Threshold tuning method:
+- Compute precision_recall_curve from y_test and predicted probabilities.
+- For each threshold candidate, compute:
+	F2 = (5 * precision * recall) / (4 * precision + recall + 1e-9)
+- Pick threshold with maximum F2.
+
+Why F2:
+- F2 gives higher weight to recall than precision, matching screening use-cases where missed true positives can be costly.
+
+
+9) Explainability and Clinical Transparency
+-------------------------------------------
+9.1 Global SHAP summary (beeswarm)
+- Shows feature impact distribution over test population.
+- Helps identify whether model reasoning aligns with known clinical patterns.
+
+9.2 Patient-level SHAP waterfall
+- Decomposes one patient's risk score into additive feature contributions relative to baseline expected value.
+- Useful for clinician-facing audit and case review.
+
+
+10) Complete Function Inventory
+-------------------------------
+10.1 src/app.py functions
+- _resolve_csv_path(filename)
+	Resolves data file path from common project locations.
+
+- _load_integrated_oasis()
+	Loads both CSVs, harmonizes schema, engineers longitudinal deltas, aligns columns, concatenates data.
+
+- _engineer_longitudinal_deltas(df_long)
+	Builds annualized progression features and keeps final subject visit rows.
+
+- _prepare_features_and_target(df)
+	Creates Diagnosis target, encodes sex, numeric conversion, median imputation.
+
+- _boruta_feature_selection(X_train, y_train)
+	Runs Boruta to return selected feature names.
+
+- _run_pipeline()
+	End-to-end cached training/evaluation routine:
+	split, Boruta, baseline XGB, cost-aware XGB, PR-threshold optimization, LightGBM comparison, result packaging.
+
+- _plot_boruta_status(total_features, confirmed_count)
+	Horizontal confirmed-vs-rejected Boruta chart.
+
+- _plot_confusion_matrix(cm)
+	Monochrome confusion matrix visualization.
+
+- _plot_shap_summary(model, X_selected)
+	Global SHAP summary plot figure.
+
+- _plot_shap_waterfall(model, X_selected, patient_idx)
+	Patient-specific SHAP waterfall figure.
+
+10.2 src/main.py classes and functions
+- BorutaConfig (dataclass)
+	Hyperparameter container for Boruta stage.
+
+- CostSensitiveXGBConfig (dataclass)
+	Hyperparameter container for cost-sensitive XGBoost stage.
+
+- validate_binary_inputs(X, y)
+	Input type/shape checks, label normalization, binary validation.
+
+- run_boruta_discovery(X, y, cfg)
+	Boruta feature confirmation pipeline.
+
+- compute_dynamic_scale_pos_weight(y, fn_penalty_multiplier)
+	Computes dynamic positive class weight.
+
+- build_cost_sensitive_xgb(scale_pos_weight, cfg)
+	Builds configured XGBoost classifier.
+
+- evaluate_cost_sensitive_model_cv(model, X, y, decision_threshold, n_splits, random_state)
+	Stratified cross-validated metric calculation.
+
+- train_final_cost_sensitive_model(X, y, cfg)
+	Fits final XGBoost model on all Boruta-filtered data.
+
+- run_shap_audit(trained_model, X_boruta_filtered, max_display)
+	Generates SHAP summary for final model.
+
+- run_full_clinical_pipeline(X, y, boruta_cfg, xgb_cfg)
+	Orchestrates complete standalone pipeline sequence and returns artifacts.
+
+
+11) End-to-End Pipeline Flow
+----------------------------
+1. Load longitudinal and cross-sectional datasets.
+2. Harmonize field names and engineer longitudinal progression features.
+3. Merge data into a single integrated table.
+4. Create binary diagnosis target from CDR.
+5. Split into train/test (stratified).
+6. Run Boruta feature selection on training data.
+7. Train baseline XGBoost.
+8. Train cost-aware XGBoost.
+9. Find PR-curve threshold maximizing F2.
+10. Evaluate confusion matrix, F2, AUPRC.
+11. Train/evaluate LightGBM comparator (if available).
+12. Render clinical dashboard outputs (Boruta status, confusion matrix, comparison table, SHAP plots).
+
+
+12) Robustness and Error Handling
+---------------------------------
+- Missing file handling via path resolution checks.
+- Required column checks for both datasets.
+- Guards for empty post-filter data and absent positive class.
+- LightGBM import/training wrapped in try/except.
+	If unavailable, pipeline continues and UI shows warning plus N/A comparison row.
+- Cached pipeline execution via @st.cache_resource for responsiveness.
+
+
+13) Clinical Orientation of the Prototype
+-----------------------------------------
+Design choices are aligned with screening priorities:
+- Reduce false negatives (Type II errors).
+- Use F2 and AUPRC rather than relying on accuracy.
+- Use progression-aware features from longitudinal data.
+- Maintain explanation pathways for model trust and auditability.
+
+
+14) Dependencies and Runtime
+----------------------------
+Primary libraries:
+- streamlit
+- pandas
+- numpy
+- scikit-learn
+- xgboost
+- lightgbm (optional but supported)
+- boruta-py / boruta
+- shap
+- matplotlib
+- seaborn
+
+Typical run command from project root:
+- streamlit run src/app.py
+
+
+15) Current Scope and Potential Extensions
+------------------------------------------
+Current scope:
+- Binary dementia screening prototype with clinically motivated thresholding and explainability.
+
+Potential future extensions:
+- Temporal validation by visit timeline split.
+- Calibration plots and decision-curve analysis.
+- External validation cohort.
+- Model monitoring and drift checks for deployment.
+
+
+16) Conclusion
+--------------
+This project implements a clinically oriented, explainable ML screening workflow that combines longitudinal progression feature engineering, all-relevant biomarker discovery, cost-sensitive gradient boosting, PR-optimized thresholding, and patient-level interpretability. The architecture is suitable as a strong prototype foundation for further clinical validation and translational development.
+
+
+17) Latest Enhancement Update (Ensemble + Calibration + Uncertainty)
+--------------------------------------------------------------------
+As part of the latest methodology-strengthening update, the app now includes three additional clinically defensible layers designed to improve probability stability and decision transparency.
+
+17.1 Stability-aware soft-voting ensemble
+- A soft-voting ensemble is trained using:
+	- Cost-aware XGBoost
+	- Cost-aware LightGBM
+- Ensemble probabilities are evaluated at the same clinically selected F2-optimal threshold.
+- Reported metrics include:
+	- ensemble_fn
+	- ensemble_f2
+	- ensemble_auprc
+
+17.2 Probability calibration for reliability
+- The soft-voting ensemble is calibrated with CalibratedClassifierCV (isotonic, cv=3).
+- Calibrated probabilities are evaluated using:
+	- cal_fn
+	- cal_f2
+	- cal_auprc
+	- brier_score_loss (Brier score)
+	- calibration_curve outputs (mean predicted probability vs observed frequency)
+- Calibration is wrapped in robust try/except handling so the application keeps running if calibration fails.
+
+17.3 Patient-level uncertainty and explicit probability comparison
+- For each selected patient, the dashboard now shows:
+	- Calibrated risk estimate (fallback to uncalibrated cost-aware XGBoost probability when unavailable)
+	- Risk category (Low/Moderate/High)
+	- Entropy-based uncertainty value
+- A compact comparison table now displays:
+	- Uncalibrated probability (Cost-Aware XGBoost)
+	- Calibrated probability (Ensemble)
+	This makes calibration impact explicit at an individual level.
+
+17.4 Updated model comparison in UI
+- The model comparison table now includes five rows:
+	- Baseline XGBoost
+	- Cost-Aware XGBoost
+	- Cost-Aware LightGBM
+	- Soft-Voting Ensemble (XGB+LGBM)
+	- Calibrated Ensemble
+- Each row reports False Negatives, F2 Score, and AUPRC with safe fallback values when optional components are unavailable.
+
+17.5 Updated run/dependency workflow
+- A dedicated requirements.txt file is now part of the project for one-command installation.
+- Recommended execution from project root:
+	1) pip install -r requirements.txt
+	2) streamlit run src/app.py

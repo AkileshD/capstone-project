@@ -1,0 +1,10 @@
+streamlit
+xgboost
+lightgbm
+boruta
+shap
+scikit-learn
+seaborn
+matplotlib
+pandas
+numpy
